@@ -13,7 +13,7 @@ np.random.seed(0)
 # N is the batch size
 # E is the feature number
 
-#src = torch.rand((10, 32, 512)) # (S,N,E) 
+#src = torch.rand((10, 32, 512)) # (S,N,E)
 #tgt = torch.rand((20, 32, 512)) # (T,N,E)
 #out = transformer_model(src, tgt)
 
@@ -27,7 +27,7 @@ device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 class PositionalEncoding(nn.Module):
 
     def __init__(self, d_model, max_len=5000):
-        super(PositionalEncoding, self).__init__()       
+        super(PositionalEncoding, self).__init__()
         pe = torch.zeros(max_len, d_model)
         position = torch.arange(0, max_len, dtype=torch.float).unsqueeze(1)
         # div_term = torch.exp(
@@ -45,7 +45,6 @@ class PositionalEncoding(nn.Module):
         # print(self.pe[:x.size(0), :].repeat(1,x.shape[1],1).shape ,'---',x.shape)
         # dimension 1 maybe inequal batchsize
         return x + self.pe[:x.size(0), :].repeat(1,x.shape[1],1)
-          
 
 class TransAm(nn.Module):
     def __init__(self,feature_size=250,num_layers=1,dropout=0.1):
@@ -61,7 +60,7 @@ class TransAm(nn.Module):
         self.init_weights()
 
     def init_weights(self):
-        initrange = 0.1    
+        initrange = 0.1
         self.decoder.bias.data.zero_()
         self.decoder.weight.data.uniform_(-initrange, initrange)
 
@@ -110,18 +109,18 @@ def create_inout_sequences(input_data, input_window ,output_window):
 
 def get_data():
     # construct a littel toy dataset
-    time        = np.arange(0, 400, 0.1)    
+    time        = np.arange(0, 400, 0.1)
     amplitude   = np.sin(time) + np.sin(time * 0.05) + \
                   np.sin(time * 0.12) * np.random.normal(-0.2, 0.2, len(time))
 
     from sklearn.preprocessing import MinMaxScaler
-    
+
     #loading weather data from a file
     #from pandas import read_csv
     #series = read_csv('daily-min-temperatures.csv', header=0, index_col=0, parse_dates=True, squeeze=True)
-    
+
     # looks like normalizing input values curtial for the model
-    scaler = MinMaxScaler(feature_range=(-1, 1)) 
+    scaler = MinMaxScaler(feature_range=(-1, 1))
     #amplitude = scaler.fit_transform(series.to_numpy().reshape(-1, 1)).reshape(-1)
     amplitude = scaler.fit_transform(amplitude.reshape(-1, 1)).reshape(-1)
 
@@ -137,7 +136,7 @@ def get_data():
     train_sequence = train_sequence[:-output_window] # todo: fix hack? -> din't think this through, looks like the last n sequences are to short, so I just remove them. Hackety Hack..
     # looks like maybe solved
     '''
-    #test_data = torch.FloatTensor(test_data).view(-1) 
+    #test_data = torch.FloatTensor(test_data).view(-1)
     test_data = create_inout_sequences(test_data,input_window,output_window)
     '''
     test_data = test_data[:-output_window] # todo: fix hack?
@@ -179,27 +178,27 @@ def train(train_data):
             print('| epoch {:3d} | {:5d}/{:5d} batches | '
                   'lr {:02.6f} | {:5.2f} ms | '
                   'loss {:5.5f} | ppl {:8.2f}'.format(
-                    epoch, batch, len(train_data) // batch_size, scheduler.get_lr()[0],
+                    epoch, batch, len(train_data) // batch_size, scheduler.get_last_lr()[0],
                     elapsed * 1000 / log_interval,
                     cur_loss, math.exp(cur_loss)))
             total_loss = 0
             start_time = time.time()
 
 def plot_and_loss(eval_model, data_source,epoch):
-    eval_model.eval() 
+    eval_model.eval()
     total_loss = 0.
-    test_result = torch.Tensor(0)    
+    test_result = torch.Tensor(0)
     truth = torch.Tensor(0)
     with torch.no_grad():
         # for i in range(0, len(data_source) - 1):
         for i in range(len(data_source)):  # Now len-1 is not necessary
             data, target = get_batch(data_source, i , 1) # one-step forecast
-            output = eval_model(data)            
+            output = eval_model(data)
             total_loss += criterion(output, target).item()
             test_result = torch.cat((test_result, output[-1].view(-1).cpu()), 0)
             truth = torch.cat((truth, target[-1].view(-1).cpu()), 0)
-            
-    #test_result = test_result.cpu().numpy() -> no need to detach stuff.. 
+
+    #test_result = test_result.cpu().numpy() -> no need to detach stuff..
     len(test_result)
 
     pyplot.plot(test_result,color="red")
@@ -212,31 +211,30 @@ def plot_and_loss(eval_model, data_source,epoch):
     return total_loss / i
 
 
-# predict the next n steps based on the input data 
+# predict the next n steps based on the input data
 def predict_future(eval_model, data_source,steps):
-    eval_model.eval() 
+    eval_model.eval()
     total_loss = 0.
-    test_result = torch.Tensor(0)    
+    test_result = torch.Tensor(0)
     truth = torch.Tensor(0)
     data, _ = get_batch(data_source , 0 , 1)
     with torch.no_grad():
-        for i in range(0, steps):            
+        for i in range(0, steps):
             output = eval_model(data[-input_window:])
             # (seq-len , batch-size , features-num)
             # input : [ m,m+1,...,m+n ] -> [m+1,...,m+n+1]
             data = torch.cat((data, output[-1:])) # [m,m+1,..., m+n+1]
 
     data = data.cpu().view(-1)
-    
+
     # I used this plot to visualize if the model pics up any long therm structure within the data.
-    pyplot.plot(data,color="red")       
-    pyplot.plot(data[:input_window],color="blue")    
+    pyplot.plot(data,color="red")
+    pyplot.plot(data[:input_window],color="blue")
     pyplot.grid(True, which='both')
     pyplot.axhline(y=0, color='k')
     pyplot.savefig('graph/transformer-future%d.png'%steps)
     pyplot.show()
     pyplot.close()
-        
 
 def evaluate(eval_model, data_source):
     eval_model.eval() # Turn on the evaluation mode
@@ -246,7 +244,7 @@ def evaluate(eval_model, data_source):
         # for i in range(0, len(data_source) - 1, eval_batch_size): # Now len-1 is not necessary
         for i in range(0, len(data_source), eval_batch_size):
             data, targets = get_batch(data_source, i,eval_batch_size)
-            output = eval_model(data)            
+            output = eval_model(data)
             total_loss += len(data[0]) * criterion(output, targets).cpu().item()
     return total_loss / len(data_source)
 
@@ -254,7 +252,7 @@ train_data, val_data = get_data()
 model = TransAm().to(device)
 
 criterion = nn.MSELoss()
-lr = 0.005 
+lr = 0.005
 #optimizer = torch.optim.SGD(model.parameters(), lr=lr)
 optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
 scheduler = torch.optim.lr_scheduler.StepLR(optimizer, 1, gamma=0.95)
@@ -271,7 +269,7 @@ for epoch in range(1, epochs + 1):
         predict_future(model, val_data,200)
     else:
         val_loss = evaluate(model, val_data)
-   
+
     print('-' * 89)
     print('| end of epoch {:3d} | time: {:5.2f}s | valid loss {:5.5f} | valid ppl {:8.2f}'.format(epoch, (time.time() - epoch_start_time),
                                      val_loss, math.exp(val_loss)))
@@ -281,9 +279,9 @@ for epoch in range(1, epochs + 1):
     #    best_val_loss = val_loss
     #    best_model = model
 
-    scheduler.step() 
+    scheduler.step()
 
-#src = torch.rand(input_window, batch_size, 1) # (source sequence length,batch size,feature number) 
+#src = torch.rand(input_window, batch_size, 1) # (source sequence length,batch size,feature number)
 #out = model(src)
 #
 #print(out)

@@ -120,9 +120,8 @@ def create_inout_sequences(input_data, input_window ,output_window):
         train_seq = input_data[i : i + input_window]
         train_label = input_data[i + output_window : i + input_window + output_window]
         inout_seq.append((train_seq ,train_label))
-
-    return torch.FloatTensor(np.array(inout_seq))
-
+    inout_np = np.array(inout_seq, dtype=np.float32)
+    return torch.from_numpy(inout_np)
 
 def make_data():
     import pandas as pd

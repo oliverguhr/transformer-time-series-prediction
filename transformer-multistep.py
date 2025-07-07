@@ -105,7 +105,9 @@ def create_inout_sequences(input_data, tw):
         train_label = input_data[i:i+tw]
         #train_label = input_data[i+output_window:i+tw+output_window]
         inout_seq.append((train_seq ,train_label))
-    return torch.FloatTensor(inout_seq)
+    inout_np = np.array(inout_seq, dtype=np.float32)
+    return torch.from_numpy(inout_np)
+
 def make_data():
     import pandas as pd
     from sklearn.preprocessing import MinMaxScaler

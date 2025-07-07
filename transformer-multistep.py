@@ -117,7 +117,8 @@ def make_data():
         scaler = MinMaxScaler(feature_range=(-1, 1))
         return scaler, amplitude
     else:
-        series = pd.read_csv(PATH, header=0, index_col=0, parse_dates=True)
+        df = pd.read_csv(PATH, header=0, index_col=0, parse_dates=True)
+        series = df.iloc[:, 0]
         scaler = MinMaxScaler(feature_range=(-1, 1))
         return scaler, series.to_numpy()
 
@@ -232,7 +233,16 @@ def predict_future(eval_model, data_source, steps):
     data = data.cpu().view(-1)
 
     pyplot.plot(data,color="red")
-    pyplot.plot(data[:input_window],color="blue")
+    print("Data size: ", len(data))
+
+    scaler, series = make_data()
+    amplitude = scaler.fit_transform(series.reshape(-1, 1)).reshape(-1)
+
+    samples = int(len(amplitude) * train_size) # use a parameter to control training size
+    test_data = amplitude[samples:]
+    pyplot.plot(test_data,color="blue")
+    print("Test data size: ", len(test_data))
+
     pyplot.grid(True, which='both')
     pyplot.axhline(y=0, color='k')
     pyplot.savefig('graph/transformer-future%d.png'%steps)

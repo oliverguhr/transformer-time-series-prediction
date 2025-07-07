@@ -47,13 +47,10 @@ class PositionalEncoding(nn.Module):
         super(PositionalEncoding, self).__init__()
         pe = torch.zeros(max_len, d_model)
         position = torch.arange(0, max_len, dtype=torch.float).unsqueeze(1)
-        # div_term = torch.exp(
-        #     torch.arange(0, d_model, 2).float() * (-math.log(10000.0) / d_model)
-        # )
-        div_term = 1 / (10000 ** ((2 * np.arange(d_model)) / d_model))
-        pe[:, 0::2] = torch.sin(position * div_term[0::2])
-        pe[:, 1::2] = torch.cos(position * div_term[1::2])
-
+        div_term = torch.exp(torch.arange(0, d_model, 2).float() * (-math.log(10000.0) / d_model))
+        # div_term = 1 / (10000 ** ((2 * np.arange(d_model)) / d_model))
+        pe[:, 0::2] = torch.sin(position * div_term)
+        pe[:, 1::2] = torch.cos(position * div_term)
         pe = pe.unsqueeze(0).transpose(0, 1) # [5000, 1, d_model],so need seq-len <= 5000
         #pe.requires_grad = False
         self.register_buffer('pe', pe)
@@ -134,7 +131,8 @@ def make_data():
         return scaler, amplitude
     else:
     #loading weather data from a file
-        series = pd.read_csv(PATH, header=0, index_col=0, parse_dates=True, squeeze=True)
+        df = pd.read_csv(PATH, header=0, index_col=0, parse_dates=True)
+        series = df.iloc[:, 0]
         scaler = MinMaxScaler(feature_range=(-1, 1))
         return scaler, series.to_numpy()
 
@@ -251,7 +249,16 @@ def predict_future(eval_model, data_source, steps):
 
     # I used this plot to visualize if the model pics up any long therm structure within the data.
     pyplot.plot(data,color="red")
-    pyplot.plot(data[:input_window],color="blue")
+    print("Data size: ", len(data))
+
+    scaler, series = make_data()
+    amplitude = scaler.fit_transform(series.reshape(-1, 1)).reshape(-1)
+
+    samples = int(len(amplitude) * train_size) # use a parameter to control training size
+    test_data = amplitude[samples:]
+    pyplot.plot(test_data,color="blue")
+    print("Test data size: ", len(test_data))
+
     pyplot.grid(True, which='both')
     pyplot.axhline(y=0, color='k')
     pyplot.savefig('graph/transformer-future%d.png'%steps)

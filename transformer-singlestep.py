@@ -38,7 +38,7 @@ input_window = 100 # number of input steps
 output_window = 1 # number of prediction steps, in this model its fixed to one
 block_len = input_window + output_window # for one input-output pair
 batch_size = 10
-train_size = 0.8
+train_size = 0.7
 device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
 
 class PositionalEncoding(nn.Module):

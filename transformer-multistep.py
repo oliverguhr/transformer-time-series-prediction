@@ -20,7 +20,7 @@ print("PATH: ", PATH)
 # This concept is also called teacher forceing.
 # The flag decides if the loss will be calculted over all
 # or just the predicted values.
-calculate_loss_over_all_values = False
+calculate_loss_over_all_values = True
 
 # S is the source sequence length
 # T is the target sequence length

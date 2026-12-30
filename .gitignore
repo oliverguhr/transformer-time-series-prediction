@@ -1,6 +1,11 @@
 *.pdf
 traindata.pt
-.vscode
-.ipynb_checkpoints
-graph
-transformer-gif
+.vscode/
+.ipynb_checkpoints/
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+graph/*
+!graph/.gitkeep
+transformer-gif/

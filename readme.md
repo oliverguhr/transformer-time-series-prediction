@@ -61,6 +61,8 @@ Both scripts use the same compact encoder-only Transformer (~50K parameters by d
 3. **Causal Transformer encoder:** A `nn.TransformerEncoder` with an upper-triangular causal attention mask (`-inf` above the main diagonal) ensures position `t` can only attend to positions `<= t`.
 4. **Output head:** `nn.Linear(d_model, 1)` projects each position back to a scalar prediction.
 
+> **Why `nn.TransformerEncoder` instead of `nn.TransformerDecoder`?** In PyTorch, `nn.TransformerEncoderLayer` consists of self-attention + feedforward, whereas `nn.TransformerDecoderLayer` adds a cross-attention sublayer for an encoder's `memory`. Combining `nn.TransformerEncoder` with a causal attention mask is therefore architecturally equivalent to a **decoder-only** Transformer (like GPT), without unnecessary cross-attention overhead.
+
 Data is split chronologically (80% train / 20% validation) **before** fitting `MinMaxScaler(-1, 1)` on the training split only, avoiding test-set data leakage.
 
 ### Single-step vs. Multi-step Formulation

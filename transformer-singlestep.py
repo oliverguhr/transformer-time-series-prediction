@@ -59,10 +59,10 @@ class TransAm(nn.Module):
 
     def __init__(
         self,
-        feature_size=250,
+        feature_size=64,
         num_layers=1,
-        nhead=10,
-        dim_feedforward=2048,
+        nhead=4,
+        dim_feedforward=256,
         dropout=0.1,
     ):
         super().__init__()
@@ -378,6 +378,30 @@ def parse_args():
         help="Directory where plots are saved (default: graph).",
     )
     parser.add_argument(
+        "--feature-size",
+        type=int,
+        default=64,
+        help="Transformer embedding dimension d_model (default: 64).",
+    )
+    parser.add_argument(
+        "--nhead",
+        type=int,
+        default=4,
+        help="Number of attention heads (default: 4).",
+    )
+    parser.add_argument(
+        "--dim-feedforward",
+        type=int,
+        default=256,
+        help="Hidden size of the feedforward network (default: 256).",
+    )
+    parser.add_argument(
+        "--num-layers",
+        type=int,
+        default=1,
+        help="Number of Transformer encoder layers (default: 1).",
+    )
+    parser.add_argument(
         "--device",
         choices=["auto", "cpu", "cuda", "mps"],
         default="auto",
@@ -404,7 +428,12 @@ def main():
         train_size=train_size,
         device=device,
     )
-    model = TransAm().to(device)
+    model = TransAm(
+        feature_size=args.feature_size,
+        num_layers=args.num_layers,
+        nhead=args.nhead,
+        dim_feedforward=args.dim_feedforward,
+    ).to(device)
     num_params = sum(p.numel() for p in model.parameters())
     print(f"Model parameters: {num_params:,}")
 

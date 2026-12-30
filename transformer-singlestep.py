@@ -1,169 +1,204 @@
+import argparse
+import csv
+import math
+import time
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")  # Non-interactive backend so plots save cleanly without blocking
+from matplotlib import pyplot
+import numpy as np
+from sklearn.preprocessing import MinMaxScaler
 import torch
 import torch.nn as nn
-import numpy as np
-import time
-import math
-from matplotlib import pyplot
 
-torch.manual_seed(0)
-np.random.seed(0)
+# Tensor layout used throughout this script (PyTorch default for nn.Transformer):
+# S = source sequence length (input_window)
+# N = batch size
+# E = feature / embedding dimension (d_model)
 
-# S is the source sequence length
-# T is the target sequence length
-# N is the batch size
-# E is the feature number
-
-#src = torch.rand((10, 32, 512)) # (S,N,E) 
-#tgt = torch.rand((20, 32, 512)) # (T,N,E)
-#out = transformer_model(src, tgt)
-
-input_window = 100 # number of input steps
-output_window = 1 # number of prediction steps, in this model its fixed to one
-block_len = input_window + output_window # for one input-output pair
+input_window = 100  # number of input time steps
+output_window = 1  # number of prediction steps (fixed to 1 for single-step forecasting)
 batch_size = 10
 train_size = 0.8
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+def get_device(preferred="auto"):
+    if preferred != "auto":
+        return torch.device(preferred)
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
 
 class PositionalEncoding(nn.Module):
+    """Standard sinusoidal positional encoding (Vaswani et al., 2017)."""
 
     def __init__(self, d_model, max_len=5000):
-        super(PositionalEncoding, self).__init__()       
+        super().__init__()
         pe = torch.zeros(max_len, d_model)
         position = torch.arange(0, max_len, dtype=torch.float).unsqueeze(1)
-        # div_term = torch.exp(
-        #     torch.arange(0, d_model, 2).float() * (-math.log(10000.0) / d_model)
-        # )
-        div_term = 1 / (10000 ** ((2 * np.arange(d_model)) / d_model))
-        pe[:, 0::2] = torch.sin(position * div_term[0::2])
-        pe[:, 1::2] = torch.cos(position * div_term[1::2])
-
-        pe = pe.unsqueeze(0).transpose(0, 1) # [5000, 1, d_model],so need seq-len <= 5000
-        #pe.requires_grad = False
-        self.register_buffer('pe', pe)
+        div_term = torch.exp(
+            torch.arange(0, d_model, 2).float() * (-math.log(10000.0) / d_model)
+        )
+        pe[:, 0::2] = torch.sin(position * div_term)
+        pe[:, 1::2] = torch.cos(position * div_term)
+        pe = pe.unsqueeze(1)  # shape: (max_len, 1, d_model)
+        self.register_buffer("pe", pe)
 
     def forward(self, x):
-        # print(self.pe[:x.size(0), :].repeat(1,x.shape[1],1).shape ,'---',x.shape)
-        # dimension 1 maybe inequal batchsize
-        return x + self.pe[:x.size(0), :].repeat(1,x.shape[1],1)
-          
+        # x shape: (seq_len, batch_size, d_model)
+        return x + self.pe[: x.size(0)]
+
 
 class TransAm(nn.Module):
-    def __init__(self,feature_size=250,num_layers=1,dropout=0.1):
-        super(TransAm, self).__init__()
-        self.model_type = 'Transformer'
-        self.input_embedding  = nn.Linear(1,feature_size)
+    """Encoder-only Transformer with a causal attention mask for 1D time-series prediction."""
+
+    def __init__(
+        self,
+        feature_size=250,
+        num_layers=1,
+        nhead=10,
+        dim_feedforward=2048,
+        dropout=0.1,
+    ):
+        super().__init__()
+        self.model_type = "Transformer"
         self.src_mask = None
 
+        self.input_embedding = nn.Linear(1, feature_size)
         self.pos_encoder = PositionalEncoding(feature_size)
-        self.encoder_layer = nn.TransformerEncoderLayer(d_model=feature_size, nhead=10, dropout=dropout)
-        self.transformer_encoder = nn.TransformerEncoder(self.encoder_layer, num_layers=num_layers)
-        self.decoder = nn.Linear(feature_size,1)
+        encoder_layer = nn.TransformerEncoderLayer(
+            d_model=feature_size,
+            nhead=nhead,
+            dim_feedforward=dim_feedforward,
+            dropout=dropout,
+        )
+        self.transformer_encoder = nn.TransformerEncoder(
+            encoder_layer,
+            num_layers=num_layers,
+            enable_nested_tensor=False,
+        )
+        self.decoder = nn.Linear(feature_size, 1)
         self.init_weights()
 
     def init_weights(self):
-        initrange = 0.1    
+        initrange = 0.1
         self.decoder.bias.data.zero_()
         self.decoder.weight.data.uniform_(-initrange, initrange)
 
-    def forward(self,src):
-        # src with shape (input_window, batch_len, 1)
-        if self.src_mask is None or self.src_mask.size(0) != len(src):
-            device = src.device
-            mask = self._generate_square_subsequent_mask(len(src)).to(device)
-            self.src_mask = mask
+    def forward(self, src):
+        # src shape: (input_window, batch_size, 1)
+        if (
+            self.src_mask is None
+            or self.src_mask.size(0) != len(src)
+            or self.src_mask.device != src.device
+        ):
+            self.src_mask = self._generate_square_subsequent_mask(len(src), src.device)
 
-        src = self.input_embedding(src) # linear transformation before positional embedding
+        src = self.input_embedding(src)  # project scalar values into d_model space
         src = self.pos_encoder(src)
-        output = self.transformer_encoder(src,self.src_mask)#, self.src_mask)
+        output = self.transformer_encoder(src, self.src_mask)
         output = self.decoder(output)
         return output
 
-    def _generate_square_subsequent_mask(self, sz):
-        mask = (torch.triu(torch.ones(sz, sz)) == 1).transpose(0, 1)
-        mask = mask.float().masked_fill(mask == 0, float('-inf')).masked_fill(mask == 1, float(0.0))
-        return mask
+    @staticmethod
+    def _generate_square_subsequent_mask(sz, device):
+        # Upper-triangular matrix with -inf prevents each position from attending to future steps.
+        return torch.triu(torch.full((sz, sz), float("-inf"), device=device), diagonal=1)
 
-# if window is 100 and prediction step is 1
-# in -> [0..99]
-# target -> [1..100]
-'''
-In fact, assuming that the number of samples is N, 
-the length of the input sequence is m, and the backward prediction is k steps, 
-then length of a block [input : 1 , 2 ... m  -> output : k , k+1....m+k ] 
-should be (m+k) :  block_len, so to ensure that each block is complete, 
-the end element of the last block should be the end element of the entire sequence, 
-so the actual number of blocks is [N - block_len + 1] 
-'''
-def create_inout_sequences(input_data, input_window ,output_window):
+
+def load_series(dataset="sine"):
+    """Load either the synthetic noisy sine wave or the daily minimum temperature dataset."""
+    if dataset == "sine":
+        t = np.arange(0, 400, 0.1)
+        amplitude = (
+            np.sin(t)
+            + np.sin(t * 0.05)
+            + np.sin(t * 0.12) * np.random.normal(-0.2, 0.2, len(t))
+        )
+        return amplitude
+    if dataset == "temperatures":
+        csv_path = Path(__file__).resolve().parent / "daily-min-temperatures.csv"
+        with csv_path.open(newline="", encoding="utf-8") as f:
+            reader = csv.DictReader(f)
+            return np.array([float(row["Temp"]) for row in reader], dtype=np.float64)
+    raise ValueError(f"Unknown dataset: {dataset!r}. Expected 'sine' or 'temperatures'.")
+
+
+def create_inout_sequences(input_data, input_window, output_window):
+    """Build sliding-window (input, target) sequence pairs.
+
+    For input_window=100 and output_window=1:
+        input  -> [i, i+1, ..., i+99]
+        target -> [i+1, i+2, ..., i+100]
+
+    Returns a FloatTensor of shape (num_blocks, 2, input_window).
+    """
+    block_len = input_window + output_window
+    num_blocks = len(input_data) - block_len + 1
     inout_seq = []
-    L = len(input_data)
-    block_num =  L - block_len + 1
-    # total of [N - block_len + 1] blocks
-    # where block_len = input_window + output_window
-
-    for i in range( block_num ):
+    for i in range(num_blocks):
         train_seq = input_data[i : i + input_window]
         train_label = input_data[i + output_window : i + input_window + output_window]
-        inout_seq.append((train_seq ,train_label))
-
-    return torch.FloatTensor(np.array(inout_seq))
-
-def get_data():
-    # construct a littel toy dataset
-    time        = np.arange(0, 400, 0.1)    
-    amplitude   = np.sin(time) + np.sin(time * 0.05) + \
-                  np.sin(time * 0.12) * np.random.normal(-0.2, 0.2, len(time))
-
-    from sklearn.preprocessing import MinMaxScaler
-    
-    #loading weather data from a file
-    #from pandas import read_csv
-    #series = read_csv('daily-min-temperatures.csv', header=0, index_col=0, parse_dates=True, squeeze=True)
-    
-    # looks like normalizing input values curtial for the model
-    scaler = MinMaxScaler(feature_range=(-1, 1)) 
-    #amplitude = scaler.fit_transform(series.to_numpy().reshape(-1, 1)).reshape(-1)
-    amplitude = scaler.fit_transform(amplitude.reshape(-1, 1)).reshape(-1)
-
-    sampels = int(len(time) * train_size) # use a parameter to control training size
-    train_data = amplitude[:sampels]
-    test_data = amplitude[sampels:]
-
-    # convert our train data into a pytorch train tensor
-    #train_tensor = torch.FloatTensor(train_data).view(-1)
-
-    train_sequence = create_inout_sequences( train_data,input_window ,output_window)
-    '''
-    train_sequence = train_sequence[:-output_window] # todo: fix hack? -> din't think this through, looks like the last n sequences are to short, so I just remove them. Hackety Hack..
-    # looks like maybe solved
-    '''
-    #test_data = torch.FloatTensor(test_data).view(-1) 
-    test_data = create_inout_sequences(test_data,input_window,output_window)
-    '''
-    test_data = test_data[:-output_window] # todo: fix hack?
-    '''
-    # shape with (block , sql_len , 2 )
-    return train_sequence.to(device),test_data.to(device)
+        inout_seq.append((train_seq, train_label))
+    return torch.tensor(np.array(inout_seq), dtype=torch.float32)
 
 
-def get_batch(input_data, i , batch_size):
+def get_data(
+    dataset="sine",
+    input_window=input_window,
+    output_window=output_window,
+    train_size=train_size,
+    device=None,
+):
+    series = load_series(dataset)
 
-    # batch_len = min(batch_size, len(input_data) - 1 - i) #  # Now len-1 is not necessary
+    # Split before scaling to prevent test-set statistics from leaking into training.
+    split_idx = int(len(series) * train_size)
+    train_raw = series[:split_idx]
+    test_raw = series[split_idx:]
+
+    scaler = MinMaxScaler(feature_range=(-1, 1))
+    train_scaled = scaler.fit_transform(train_raw.reshape(-1, 1)).reshape(-1)
+    test_scaled = scaler.transform(test_raw.reshape(-1, 1)).reshape(-1)
+
+    train_sequence = create_inout_sequences(train_scaled, input_window, output_window)
+    test_sequence = create_inout_sequences(test_scaled, input_window, output_window)
+
+    if device is not None:
+        train_sequence = train_sequence.to(device)
+        test_sequence = test_sequence.to(device)
+    return train_sequence, test_sequence
+
+
+def get_batch(input_data, i, batch_size):
+    """Return (src, target) tensors of shape (input_window, batch_len, 1)."""
     batch_len = min(batch_size, len(input_data) - i)
-    data = input_data[ i:i + batch_len ]
-    input = torch.stack([item[0] for item in data]).view((input_window,batch_len,1))
-    # ( seq_len, batch, 1 ) , 1 is feature size
-    target = torch.stack([item[1] for item in data]).view((input_window,batch_len,1))
-    return input, target
+    data = input_data[i : i + batch_len]  # shape: (batch_len, 2, input_window)
+    src = data[:, 0].transpose(0, 1).unsqueeze(-1)
+    target = data[:, 1].transpose(0, 1).unsqueeze(-1)
+    return src, target
 
-def train(train_data):
-    model.train() # Turn on the train mode \o/
-    total_loss = 0.
+
+def train(model, train_data, optimizer, criterion, scheduler, epoch, batch_size):
+    model.train()
+    total_loss = 0.0
+    batches_since_log = 0
     start_time = time.time()
 
-    for batch, i in enumerate(range(0, len(train_data), batch_size)):  # Now len-1 is not necessary
-        # data and target are the same shape with (input_window,batch_len,1)
-        data, targets = get_batch(train_data, i , batch_size)
+    # Shuffle sliding windows each epoch so batches aren't dominated by nearly identical windows.
+    perm = torch.randperm(len(train_data), device=train_data.device)
+    shuffled_data = train_data[perm]
+
+    num_batches = math.ceil(len(shuffled_data) / batch_size)
+    log_interval = max(1, num_batches // 5)
+
+    for batch, i in enumerate(range(0, len(shuffled_data), batch_size), start=1):
+        data, targets = get_batch(shuffled_data, i, batch_size)
         optimizer.zero_grad()
         output = model(data)
         loss = criterion(output, targets)
@@ -172,119 +207,236 @@ def train(train_data):
         optimizer.step()
 
         total_loss += loss.item()
-        log_interval = int(len(train_data) / batch_size / 5)
-        if batch % log_interval == 0 and batch > 0:
-            cur_loss = total_loss / log_interval
+        batches_since_log += 1
+        if batch % log_interval == 0:
+            cur_loss = total_loss / batches_since_log
             elapsed = time.time() - start_time
-            print('| epoch {:3d} | {:5d}/{:5d} batches | '
-                  'lr {:02.6f} | {:5.2f} ms | '
-                  'loss {:5.5f} | ppl {:8.2f}'.format(
-                    epoch, batch, len(train_data) // batch_size, scheduler.get_lr()[0],
-                    elapsed * 1000 / log_interval,
-                    cur_loss, math.exp(cur_loss)))
-            total_loss = 0
+            print(
+                f"| epoch {epoch:3d} | {batch:5d}/{num_batches:5d} batches | "
+                f"lr {scheduler.get_last_lr()[0]:02.6f} | "
+                f"{elapsed * 1000 / batches_since_log:5.2f} ms | "
+                f"loss {cur_loss:5.5f} | rmse {math.sqrt(cur_loss):5.5f}"
+            )
+            total_loss = 0.0
+            batches_since_log = 0
             start_time = time.time()
 
-def plot_and_loss(eval_model, data_source,epoch):
-    eval_model.eval() 
-    total_loss = 0.
-    test_result = torch.Tensor(0)    
-    truth = torch.Tensor(0)
+
+def evaluate(eval_model, data_source, criterion, eval_batch_size=1000):
+    eval_model.eval()
+    total_loss = 0.0
     with torch.no_grad():
-        # for i in range(0, len(data_source) - 1):
-        for i in range(len(data_source)):  # Now len-1 is not necessary
-            data, target = get_batch(data_source, i , 1) # one-step forecast
-            output = eval_model(data)            
-            total_loss += criterion(output, target).item()
-            test_result = torch.cat((test_result, output[-1].view(-1).cpu()), 0)
-            truth = torch.cat((truth, target[-1].view(-1).cpu()), 0)
-            
-    #test_result = test_result.cpu().numpy() -> no need to detach stuff.. 
-    len(test_result)
-
-    pyplot.plot(test_result,color="red")
-    pyplot.plot(truth[:500],color="blue")
-    pyplot.plot(test_result-truth,color="green")
-    pyplot.grid(True, which='both')
-    pyplot.axhline(y=0, color='k')
-    pyplot.savefig('graph/transformer-epoch%d.png'%epoch)
-    pyplot.close()
-    return total_loss / i
-
-
-# predict the next n steps based on the input data 
-def predict_future(eval_model, data_source,steps):
-    eval_model.eval() 
-    total_loss = 0.
-    test_result = torch.Tensor(0)    
-    truth = torch.Tensor(0)
-    data, _ = get_batch(data_source , 0 , 1)
-    with torch.no_grad():
-        for i in range(0, steps):            
-            output = eval_model(data[-input_window:])
-            # (seq-len , batch-size , features-num)
-            # input : [ m,m+1,...,m+n ] -> [m+1,...,m+n+1]
-            data = torch.cat((data, output[-1:])) # [m,m+1,..., m+n+1]
-
-    data = data.cpu().view(-1)
-    
-    # I used this plot to visualize if the model pics up any long therm structure within the data.
-    pyplot.plot(data,color="red")       
-    pyplot.plot(data[:input_window],color="blue")    
-    pyplot.grid(True, which='both')
-    pyplot.axhline(y=0, color='k')
-    pyplot.savefig('graph/transformer-future%d.png'%steps)
-    pyplot.show()
-    pyplot.close()
-        
-
-def evaluate(eval_model, data_source):
-    eval_model.eval() # Turn on the evaluation mode
-    total_loss = 0.
-    eval_batch_size = 1000
-    with torch.no_grad():
-        # for i in range(0, len(data_source) - 1, eval_batch_size): # Now len-1 is not necessary
         for i in range(0, len(data_source), eval_batch_size):
-            data, targets = get_batch(data_source, i,eval_batch_size)
-            output = eval_model(data)            
-            total_loss += len(data[0]) * criterion(output, targets).cpu().item()
+            data, targets = get_batch(data_source, i, eval_batch_size)
+            output = eval_model(data)
+            total_loss += data.size(1) * criterion(output, targets).item()
     return total_loss / len(data_source)
 
-train_data, val_data = get_data()
-model = TransAm().to(device)
 
-criterion = nn.MSELoss()
-lr = 0.005 
-#optimizer = torch.optim.SGD(model.parameters(), lr=lr)
-optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
-scheduler = torch.optim.lr_scheduler.StepLR(optimizer, 1, gamma=0.95)
+def plot_and_loss(
+    eval_model,
+    data_source,
+    criterion,
+    epoch,
+    output_dir=Path("graph"),
+    eval_batch_size=1000,
+):
+    eval_model.eval()
+    total_loss = 0.0
+    preds = []
+    truths = []
 
-best_val_loss = float("inf")
-epochs = 10 # The number of epochs
-best_model = None
+    with torch.no_grad():
+        for i in range(0, len(data_source), eval_batch_size):
+            data, target = get_batch(data_source, i, eval_batch_size)
+            output = eval_model(data)
+            total_loss += data.size(1) * criterion(output, target).item()
+            preds.append(output[-1, :, 0].cpu())
+            truths.append(target[-1, :, 0].cpu())
 
-for epoch in range(1, epochs + 1):
-    epoch_start_time = time.time()
-    train(train_data)
-    if ( epoch % 5 == 0 ):
-        val_loss = plot_and_loss(model, val_data,epoch)
-        predict_future(model, val_data,200)
-    else:
-        val_loss = evaluate(model, val_data)
-   
-    print('-' * 89)
-    print('| end of epoch {:3d} | time: {:5.2f}s | valid loss {:5.5f} | valid ppl {:8.2f}'.format(epoch, (time.time() - epoch_start_time),
-                                     val_loss, math.exp(val_loss)))
-    print('-' * 89)
+    test_result = torch.cat(preds).numpy()
+    truth = torch.cat(truths).numpy()
 
-    #if val_loss < best_val_loss:
-    #    best_val_loss = val_loss
-    #    best_model = model
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
 
-    scheduler.step() 
+    pyplot.figure(figsize=(10, 4))
+    pyplot.plot(truth, color="blue", label="Truth")
+    pyplot.plot(test_result, color="red", alpha=0.8, label="Prediction (1-step)")
+    pyplot.plot(test_result - truth, color="green", alpha=0.7, label="Error (pred - truth)")
+    pyplot.title(f"Single-step Validation Forecast (Epoch {epoch})")
+    pyplot.xlabel("Validation time step")
+    pyplot.ylabel("Normalized value")
+    pyplot.legend()
+    pyplot.grid(True, which="both")
+    pyplot.axhline(y=0, color="k", linewidth=0.8)
+    pyplot.tight_layout()
+    pyplot.savefig(output_dir / f"transformer-singlestep-epoch{epoch}.png")
+    pyplot.close()
+    return total_loss / len(data_source)
 
-#src = torch.rand(input_window, batch_size, 1) # (source sequence length,batch size,feature number) 
-#out = model(src)
-#
-#print(out)
-#print(out.shape)
+
+def predict_future(
+    eval_model,
+    data_source,
+    steps,
+    input_window=input_window,
+    output_dir=Path("graph"),
+):
+    """Autoregressively predict `steps` future values starting from the first validation window."""
+    eval_model.eval()
+    data, _ = get_batch(data_source, 0, 1)  # shape: (input_window, 1, 1)
+    with torch.no_grad():
+        for _ in range(steps):
+            output = eval_model(data[-input_window:])
+            # Append the predicted next step and slide the input window forward by 1.
+            data = torch.cat((data, output[-1:]), dim=0)
+
+    series = data.cpu().view(-1).numpy()
+    true_future_len = min(steps, len(data_source))
+    true_future = data_source[:true_future_len, 1, -1].cpu().numpy()
+
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    pyplot.figure(figsize=(10, 4))
+    pyplot.plot(
+        range(input_window, input_window + true_future_len),
+        true_future,
+        color="gray",
+        linestyle="--",
+        alpha=0.8,
+        label="Ground truth (future)",
+    )
+    pyplot.plot(
+        range(input_window, len(series)),
+        series[input_window:],
+        color="red",
+        label=f"Autoregressive prediction ({steps} steps)",
+    )
+    pyplot.plot(
+        range(input_window),
+        series[:input_window],
+        color="blue",
+        label="Input window",
+    )
+    pyplot.title(f"Single-step Autoregressive Rollout ({steps} Steps)")
+    pyplot.xlabel("Time step")
+    pyplot.ylabel("Normalized value")
+    pyplot.legend()
+    pyplot.grid(True, which="both")
+    pyplot.axhline(y=0, color="k", linewidth=0.8)
+    pyplot.tight_layout()
+    pyplot.savefig(output_dir / f"transformer-singlestep-future{steps}.png")
+    pyplot.close()
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Train a minimal PyTorch Transformer for single-step time-series prediction."
+    )
+    parser.add_argument(
+        "--dataset",
+        choices=["sine", "temperatures"],
+        default="sine",
+        help="Dataset to train on (default: sine).",
+    )
+    parser.add_argument(
+        "--epochs",
+        type=int,
+        default=20,
+        help="Number of training epochs (default: 20).",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=batch_size,
+        help=f"Training batch size (default: {batch_size}).",
+    )
+    parser.add_argument(
+        "--lr",
+        type=float,
+        default=0.005,
+        help="Initial learning rate (default: 0.005).",
+    )
+    parser.add_argument(
+        "--future-steps",
+        type=int,
+        default=200,
+        help="Number of autoregressive future steps to plot (default: 200).",
+    )
+    parser.add_argument(
+        "--plot-every",
+        type=int,
+        default=5,
+        help="Save validation and rollout plots every N epochs (default: 5).",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("graph"),
+        help="Directory where plots are saved (default: graph).",
+    )
+    parser.add_argument(
+        "--device",
+        choices=["auto", "cpu", "cuda", "mps"],
+        default="auto",
+        help="Device to run on (default: auto).",
+    )
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+
+    torch.manual_seed(0)
+    np.random.seed(0)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(0)
+
+    device = get_device(args.device)
+    print(f"Using device: {device} | dataset: {args.dataset}")
+
+    train_data, val_data = get_data(
+        dataset=args.dataset,
+        input_window=input_window,
+        output_window=output_window,
+        train_size=train_size,
+        device=device,
+    )
+    model = TransAm().to(device)
+    num_params = sum(p.numel() for p in model.parameters())
+    print(f"Model parameters: {num_params:,}")
+
+    criterion = nn.MSELoss()
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=1, gamma=0.95)
+
+    for epoch in range(1, args.epochs + 1):
+        epoch_start_time = time.time()
+        train(model, train_data, optimizer, criterion, scheduler, epoch, args.batch_size)
+        if epoch % args.plot_every == 0 or epoch == args.epochs:
+            val_loss = plot_and_loss(
+                model, val_data, criterion, epoch, output_dir=args.output_dir
+            )
+            predict_future(
+                model,
+                val_data,
+                args.future_steps,
+                input_window=input_window,
+                output_dir=args.output_dir,
+            )
+        else:
+            val_loss = evaluate(model, val_data, criterion)
+
+        print("-" * 89)
+        print(
+            f"| end of epoch {epoch:3d} | time: {time.time() - epoch_start_time:5.2f}s | "
+            f"valid loss {val_loss:5.5f} | valid rmse {math.sqrt(val_loss):5.5f}"
+        )
+        print("-" * 89)
+        scheduler.step()
+
+
+if __name__ == "__main__":
+    main()

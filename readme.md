@@ -83,13 +83,13 @@ Every `--plot-every` epochs (and on the final epoch), the scripts write two plot
 - `transformer-*-epoch<N>.png`: validation ground truth (blue), forecast (red), and error `pred - truth` (green).
 - `transformer-*-future200.png`: initial 100-step input window (blue), 200-step rollout prediction (red), and actual future ground truth (dashed gray).
 
-Below are two historical example outputs from the original experiments:
+Below are example outputs generated with the default 50K-parameter single-step model (20 epochs):
 
-1. Single-step model trained for 100 epochs on the [daily minimum temperature dataset](./daily-min-temperatures.csv) (blue: ground truth, red: prediction, green: error):
+1. Training progress on the [daily minimum temperature dataset](./daily-min-temperatures.csv) (`--dataset temperatures`, blue: ground truth, red: 1-step prediction, green: error):
 
 ![Single-step validation progress on daily minimum temperatures](docs/result.gif)
 
-2. 200-step rollout on the synthetic sine wave given 100 input steps (blue: input, red: prediction), showing that the model picks up both the oscillation and the slower long-term trend:
+2. 200-step autoregressive rollout on the synthetic sine wave given 100 input steps (blue: input window, red: 200-step prediction, dashed gray: actual future values), showing that the model picks up both the oscillation and the slower long-term trend:
 
 ![200-step rollout on synthetic sine wave](docs/transformer-future200.png)
 
